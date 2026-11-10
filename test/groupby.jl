@@ -125,3 +125,46 @@ end
     @test G_w isa DimArray
     @test G_w[1] isa DimArray
 end
+
+@testset "renaming dimensions" begin
+    manualmeans = map(DateTime(2000):Month(1):DateTime(2000, 12, 31)) do m
+        mean(A[Ti=dayofyear(m):dayofyear(m)+daysinmonth(m)-1])
+    end
+    gb = groupby(A, Ti => month => :month)
+    @test dims(gb) == (format(Dim{:month}(collect(1:12))),)
+    @test size(gb) == (12,)
+    # Each group keeps its original dimension
+    @test name(dims(gb[1], Ti)) == :Ti
+    @test size(gb[1]) == size(A[Ti=1:31])
+    @test mean.(gb) == manualmeans
+    @test combine(mean, gb) == manualmeans
+    # `combine` can still reduce over the original dimension name
+    manualmeans_x = mapreduce(hcat, DateTime(2000):Month(1):DateTime(2000, 12, 31)) do m
+        dropdims(mean(A[Ti=dayofyear(m):dayofyear(m)+daysinmonth(m)-1]; dims=Ti); dims=Ti)
+    end
+    @test manualmeans_x == collect(combine(mean, gb; dims=Ti))
+    @test name(dims(combine(mean, gb; dims=Ti), 2)) == :month
+    # Renaming one of several dimensions
+    gb2 = groupby(A, Ti => month => :month, X => isodd)
+    @test name.(dims(gb2)) == (:month, :X)
+    # Unrenamed groupby metadata is unaffected
+    @test metadata(groupby(A, Ti=>month))[:groupby] == (:Ti=>month)
+    @test metadata(gb)[:groupby] == (:Ti=>(month=>:month))
+end
+
+@testset "Dict and AbstractDimVector as grouping functions" begin
+    da = DimArray(1.0:4.0, X(1:4))
+    di = Dict(1=>:a, 2=>:b, 3=>:a, 4=>:b)
+    gb_dict = groupby(da, X => di)
+    @test dims(gb_dict) == (format(X([:a,:b])),)
+    @test sum.(gb_dict) == DimArray([4.0, 6.0], X([:a, :b]))
+
+    da_lookup = DimArray([:a,:b,:a,:b,:a], X(1:5))
+    gb_arr = groupby(da, X => da_lookup)
+    @test sum.(gb_arr) == sum.(gb_dict)
+
+    # Combined with renaming
+    gb_dict_r = groupby(da, X => di => :label)
+    @test hasdim(gb_dict_r, :label)
+    @test sum.(gb_dict_r) == DimArray([4.0, 6.0], Dim{:label}([:a, :b]))
+end
