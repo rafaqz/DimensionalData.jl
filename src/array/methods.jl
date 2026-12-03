@@ -635,9 +635,7 @@ Base.reverse(dim::Dimension) = rebuild(dim, reverse(lookup(dim)))
 Base.dataids(A::AbstractDimArray) = Base.dataids(parent(A))
 
 # We need to override copy_similar because our `similar` doesn't work with size changes
-# (fixed in Base in https://github.com/JuliaLang/julia/pull/53210). Copying the parent
-# also turns structured matrices such as `Symmetric` into mutable arrays
-LinearAlgebra.copy_similar(A::AbstractDimArray, ::Type{T}) where {T} =
-    rebuild(A, LinearAlgebra.copy_similar(parent(A), T))
+# Fixed in Base in https://github.com/JuliaLang/julia/pull/53210
+LinearAlgebra.copy_similar(A::AbstractDimArray, ::Type{T}) where {T} = copyto!(similar(A, T), A)
 
 Base.sizeof(A::AbstractDimArray) = sizeof(parent(A))
