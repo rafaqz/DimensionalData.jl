@@ -284,7 +284,10 @@ This will return a regular `DimArray`, or `DimGroupByArray` if `dims`
 keyword is used in the reducing function or it otherwise returns an
 `AbstractDimArray` or `AbstractDimStack`.
 
-# Example
+See also [`combine`](@ref), which gives additional control when combining
+`DimGroupByArray`s.
+
+# Examples
 
 Group some data along the time dimension:
 
@@ -370,10 +373,11 @@ julia> dims(groupby(A, Y => ygroups))
 ```
 
 The grouped dimension can be renamed by pairing the grouping function with
-the new name:
+the new name. This renames the dimension of the [`DimGroupByArray`](@ref), 
+while each of the groups retains the original dimension name:
 
 ```jldoctest groupby
-julia> groupby(A, Ti => month => :month)
+julia> groups_month = groupby(A, Ti => month => :month)
 ┌ 12-element DimGroupByArray{DimArray{Float64,3},1} ┐
 ├───────────────────────────────────────────────────┴─────────── dims ┐
   ↓ month Sampled{Int64} [1, …, 12] ForwardOrdered Irregular Points
@@ -389,14 +393,6 @@ julia> groupby(A, Ti => month => :month)
  12  191×20×31 DimArray
 ```
 
-Renaming only affects the group dimension itself - each group still has
-its original `Ti` dimension, and [`combine`](@ref) can still be told to
-reduce over it by its original name:
-
-```jldoctest groupby
-julia> combine(mean, groupby(A, Ti => month => :month); dims=Ti) isa DimArray
-true
-```
 """
 DataAPI.groupby(A::DimArrayOrStack, x; name=:groupby) = groupby(A, dims(x); name)
 DataAPI.groupby(A::DimArrayOrStack, dimfuncs::Dimension...; name=:groupby) = groupby(A, dimfuncs; name)
