@@ -120,13 +120,6 @@ abstract type AbstractBins <: Function end
 
 (bins::AbstractBins)(x) = bins.f(x)
 
-# A grouping "function": a `Base.Callable` (including `Bins`/`CyclicBins`), or
-# a `Dict`/`AbstractDimVector` used to map lookup values to group labels.
-const Grouper = Union{Base.Callable,AbstractDict,AbstractDimVector}
-# A grouper paired with a new name for the resulting group dimension,
-# e.g. the `month => :month` part of `Ti => month => :month`.
-const RenamedGrouper = Pair{<:Grouper,Symbol}
-
 """
     Bins(f, bins; labels, pad)
     Bins(bins; labels, pad)
@@ -392,14 +385,13 @@ DataAPI.groupby(A::DimArrayOrStack, x; name=:groupby) = groupby(A, dims(x); name
 DataAPI.groupby(A::DimArrayOrStack, dimfuncs::Dimension...; name=:groupby) = groupby(A, dimfuncs; name)
 function DataAPI.groupby(
     A::DimArrayOrStack,
-    p1::Pair{<:Any,<:Union{Grouper,RenamedGrouper}},
-    ps::Pair{<:Any,<:Union{Grouper,RenamedGrouper}}...;
+    p1::Pair,
+    ps::Pair...;
     name=:groupby
 )
     grouppairs = (p1, ps...)
     dimfuncs = map(grouppairs) do (d, v)
-        # The grouping function/Dict/AbstractDimVector, and the (possibly
-        # renamed) target dimension - defaulting to the current dimension.
+        # pairs as dim => f default to dim => f => dim
         f, newdim = v isa Pair ? v : (v, d)
         rebuild(basedims(d), f) => basedims(newdim)
     end
