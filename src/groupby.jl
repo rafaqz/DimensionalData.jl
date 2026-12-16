@@ -418,14 +418,17 @@ function DataAPI.groupby(
         pairs = Tuple(p for p in dimfuncs if basedims(first(p)) == D)
         _build_group_dims(srcdim, pairs)
     end |> NamedTuple{DD.name.(dims(A))} |> DimStack
-    
+
+    # GroupByArray has dimension order as they were passed to groupby
+    group_dims = map(p -> DD.dims(group_indices, basedims(last(p))), dimfuncs)
+
     # Put the groupby query in metadata
     meta = map(dimfuncs) do (d, newdim)
         hasdim((d,), newdim) ? (DD.name(d) => val(d)) : (DD.name(d) => val(d) => DD.name(newdim))
     end
     metadata = Dict{Symbol,Any}(:groupby => length(meta) == 1 ? only(meta) : meta)
     # Return a DimGroupByArray
-    return DimGroupByArray(A, dims(group_indices), group_indices, (), name, metadata)
+    return DimGroupByArray(A, group_dims, group_indices, (), name, metadata)
 end
 
 # get group indices for each grouper for a given dimension and combine as needed
@@ -569,14 +572,11 @@ The reducing function `f` must also accept a `dims` keyword.
 ````
 """
 function combine(f::Function, gb::DimGroupByArray{G}; dims=:) where G
-    # `group_indices` has one layer per *source* dim that was grouped, named
-    # after it - so its layer names are exactly the original dim names, with
-    # no duplicates even when a source dim was split into several groups
-    # (e.g. `Ti` into `:year` and `:month`).
-    rawdimnames = keys(gb.group_indices)
     targetdims = DD.commondims(first(gb), dims)
-    all(hasdim(first(gb), targetdims)) || throw(ArgumentError("dims must be a subset of the groupby dimensions"))
-    all(n -> hasdim(targetdims, n), rawdimnames) || throw(ArgumentError("grouped dimensions $(DD.basedims(gb)) must be included in dims"))
+    for K in keys(gb.group_indices)
+        iszero(ndims(gb.group_indices[K])) || hasdim(targetdims, K) || 
+        throw(ArgumentError("grouped dimensions $K must be included in dims"))
+    end
     # This works for both arrays and stacks
     # Combine the remaining dimensions after reduction and the group dimensions
     destdims = (otherdims(DD.dims(first(gb)), dims)..., DD.dims(gb)...)
