@@ -11,70 +11,66 @@ This wrapper allows for specialisations on later broadcast or
 reducing operations, e.g. for chunk reading with DiskArrays.jl,
 because we know the data originates from a single array.
 """
-struct DimGroupByArray{T,N,D,R,A,Na,Me} <: AbstractRebuildableDimArrayGenerator{T,N,D,R}
+struct DimGroupByArray{T,N,D,Gi,R,A,Na,Me} <: AbstractRebuildableDimArrayGenerator{T,N,D,R}
     _data::A
     dims::D
+    group_indices::Gi
     refdims::R
     name::Na
     metadata::Me
 end
-function DimGroupByArray(_data::A, dims::D, refdims::R, name::Na, metadata::Me) where {D,R,A,Na,Me}
-    T = typeof(view(_data, firstgroupinds(dims)...))
-    N = length(dims) 
-    DimGroupByArray{T,N,D,R,A,Na,Me}(_data, dims, refdims, name, metadata)
+function DimGroupByArray(
+    _data::A, dims::D, group_indices::Gi, refdims::R, name::Na, metadata::Me
+) where {D,Gi,R,A,Na,Me}
+    T = typeof(view(_data; firstgroupinds(dims, group_indices)...))
+    N = length(dims)
+    DimGroupByArray{T,N,D,Gi,R,A,Na,Me}(_data, dims, group_indices, refdims, name, metadata)
 end
-function DimGroupByArray(data::AbstractArray, dims::Union{Tuple,NamedTuple};
+function DimGroupByArray(data::AbstractArray, dims::Union{Tuple,NamedTuple}, group_indices;
     refdims=(), name=NoName(), metadata=NoMetadata()
 )
-    DimGroupByArray(data, format(dims, data), refdims, name, metadata)
+    DimGroupByArray(data, format(dims, data), group_indices, refdims, name, metadata)
 end
 
 name(A::DimGroupByArray) = A.name
 metadata(A::DimGroupByArray) = A.metadata
 refdims(A::DimGroupByArray) = A.refdims
 
-function groupinds(A::DimGroupByArray, I::Integer...)
-    # Get the group indices for each dimension
-    D = groupinds(dims(A), I...) 
-    # And the indices in refdims
-    R = map(refdims(A)) do d
-        rebuild(d, only(hiddenparent(d)))
-    end
-    # And combine them, dim indexing will fix the order later
-    return (D..., R...)
-end
-function groupinds(dims::MaybeDimTuple, I::Integer...)
-    map(dims, I) do d, i
-        rebuild(d, hiddenparent(d)[i])
-    end
-end
+# `group_indices` is a `DimStack` with dimensions of the groups and layers
+# corresponding to the array that is wrapped/grouped
+groupinds(A::DimGroupByArray, I::Integer...) = A.group_indices[map(rebuild, dims(A), I)...]
 
-firstgroupinds(dims::MaybeDimTuple) =
-    groupinds(dims, ntuple(_ -> 1, length(dims))...)
+firstgroupinds(dims::MaybeDimTuple, group_indices) =
+    group_indices[map(d -> rebuild(d, 1), dims)...]
 
-@inline function rebuild(
-    A::DimGroupByArray, data::AbstractArray, dims::Tuple, refdims::Tuple, name, metadata
-)
-    # Rebuild as a regular DimArray
-    dimconstructor(dims)(data, dims, refdims, name, metadata)
-end
-@inline function rebuild(A::DimGroupByArray;
-    data=parent(A), dims=dims(A), refdims=refdims(A), name=name(A), metadata=metadata(A)
-)
-    rebuild(A, data, dims, refdims, name, metadata) # Rebuild as a regular DimArray
+# Slicing a `DimGroupByArray` narrows indices but does not touch _data
+@inline function rebuild(A::DimGroupByArray{T};
+    dims::D=dims(A), group_indices::Gi=A.group_indices, refdims::R=refdims(A),
+    name=name(A), metadata=metadata(A)
+) where {T,D,Gi,R}
+    N = length(dims)
+    Dat, Na, Me = typeof(A._data), typeof(name), typeof(metadata)
+    DimGroupByArray{T,N,D,Gi,R,Dat,Na,Me}(A._data, dims, group_indices, refdims, name, metadata)
 end
 
 Base.size(A::DimGroupByArray) = map(length, dims(A))
 
 @propagate_inbounds function Base.getindex(A::DimGroupByArray, i1::Integer, i2::Integer, Is::Integer...)
     I = (i1, i2, Is...)
-    return view(A._data, groupinds(A, I...)...)
+    return view(A._data; groupinds(A, I...)...)
 end
 # Dispatch to avoid linear indexing in multidimensional DimIndices
 @propagate_inbounds Base.getindex(A::DimGroupByArray{<:Any,1}, i::Integer) =
-    view(A._data, groupinds(A, i)...)
+    view(A._data; groupinds(A, i)...)
 @propagate_inbounds Base.getindex(A::DimGroupByArray{<:Any,0}) =
-    view(A._data, groupinds(A)...)
+    view(A._data; groupinds(A)...)
+
+# slice group indices, not the wrapped array
+@propagate_inbounds function rebuildsliced(f::Function, A::DimGroupByArray, I::Tuple)
+    newdims, newrefdims = slicedims(view, A, I)
+    new_group_indices = view(A.group_indices, I...)
+    return rebuild(A; dims=newdims, group_indices=new_group_indices, refdims=newrefdims)
+end
 
 function Base.summary(io::IO, A::DimGroupByArray{T,N}) where {T<:AbstractArray{T1,N1},N} where {T1,N1}
     print_ndims(io, size(A))
@@ -243,6 +239,7 @@ hours(step; start=0, labels=nothing) = CyclicBins(hour; cycle=24, step, start, l
 """
     groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::Pair...; name=:groupby)
     groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::Dimension{<:Callable}...; name=:groupby)
+    groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::DimTuple; name=:groupby)
 
 Group `A` by grouping functions or [`Bins`](@ref) over multiple dimensions.
 
@@ -251,7 +248,12 @@ Group `A` by grouping functions or [`Bins`](@ref) over multiple dimensions.
 - `A`: any `AbstractDimArray` or `AbstractDimStack`.
 - `dims`: `Pair`s such as `groups = groupby(A, :dimname => groupingfunction)` or wrapped
   [`Dimension`](@ref)s like `groups = groupby(A, DimType(groupingfunction))`. Instead of
-  a grouping function [`Bins`](@ref) can be used to specify group bins.
+  a grouping function [`Bins`](@ref), a `Dict` or an `AbstractDimVector` can be used to
+  map each lookup value to a group label. The grouped dimension can be renamed by pairing
+  the grouping function/`Dict`/`AbstractDimVector` with the new name, e.g.
+  `groupby(A, :dimname => groupingfunction => :newname)`.
+  If `dims` is an AbstractBasicDimArray or a tuple of Dimensions, the bounds of the dimensions
+  are used as groups.
 
 ## Keywords
 
@@ -272,7 +274,10 @@ This will return a regular `DimArray`, or `DimGroupByArray` if `dims`
 keyword is used in the reducing function or it otherwise returns an
 `AbstractDimArray` or `AbstractDimStack`.
 
-# Example
+See also [`combine`](@ref), which gives additional control when combining
+`DimGroupByArray`s.
+
+# Examples
 
 Group some data along the time dimension:
 
@@ -346,57 +351,95 @@ julia> groupmeans = mean.(groupby(A, Ti=>month, Y=>isodd))
  11        0.498606     0.498801
  12        0.501643     0.499298
 ```
+
+A `Dict` or `AbstractDimVector` can be used instead of a grouping function,
+to map each lookup value directly to a group label:
+
+```jldoctest groupby
+julia> ygroups = Y(1:20) .> 10;
+
+julia> dims(groupby(A, Y => ygroups))
+(↓ Y Sampled{Bool} [false, true] ForwardOrdered Irregular Points)
+```
+
+The grouped dimension can be renamed by pairing the grouping function with
+the new name. This renames the dimension of the [`DimGroupByArray`](@ref), 
+while each of the groups retains the original dimension name:
+
+```jldoctest groupby
+julia> groups_month = groupby(A, Ti => month => :month)
+┌ 12-element DimGroupByArray{DimArray{Float64,3},1} ┐
+├───────────────────────────────────────────────────┴─────────── dims ┐
+  ↓ month Sampled{Int64} [1, …, 12] ForwardOrdered Irregular Points
+├─────────────────────────────────────────────────────────── metadata ┤
+  Dict{Symbol, Any} with 1 entry:
+  :groupby => :Ti=>(month=>:month)
+├───────────────────────────────────────────────────┴───── group dims ┐
+  ↓ X, → Y, ↗ Ti
+└─────────────────────────────────────────────────────────────────────┘
+  1  191×20×32 DimArray
+  2  191×20×28 DimArray
+  ⋮
+ 12  191×20×31 DimArray
+```
+
 """
 DataAPI.groupby(A::DimArrayOrStack, x; name=:groupby) = groupby(A, dims(x); name)
 DataAPI.groupby(A::DimArrayOrStack, dimfuncs::Dimension...; name=:groupby) = groupby(A, dimfuncs; name)
 function DataAPI.groupby(
-    A::DimArrayOrStack, p1::Pair{<:Any,<:Base.Callable}, ps::Pair{<:Any,<:Base.Callable}...;
+    A::DimArrayOrStack,
+    p1::Pair,
+    ps::Pair...;
     name=:groupby
 )
-    dims = map((p1, ps...)) do (d, v)
-        rebuild(basedims(d), v)
+    grouppairs = (p1, ps...)
+    dimfuncs = map(grouppairs) do (d, v)
+        # pairs as dim => f default to dim => f => dim
+        f, newdim = v isa Pair ? v : (v, d)
+        rebuild(basedims(d), f) => basedims(newdim)
     end
-    return groupby(A, dims; name)
+    return groupby(A, dimfuncs; name)
 end
-function DataAPI.groupby(A::DimArrayOrStack, dimfuncs::DimTuple; name=:groupby)
-    length(otherdims(dimfuncs, dims(A))) > 0 &&
-        Dimensions._extradimserror(otherdims(dimfuncs, dims(A)))
+DataAPI.groupby(A::DimArrayOrStack, dimfuncs::DimTuple; name=:groupby) =
+    groupby(A, dimfuncs .=> basedims(dimfuncs); name)
+function DataAPI.groupby(
+    A::DimArrayOrStack, dimfuncs::Tuple{Vararg{Pair}}; name=:groupby
+)
+    missingdims = Tuple(d for (d, _) in dimfuncs if !hasdim(A, d))
+    isempty(missingdims) || Dimensions._extradimserror(missingdims)
 
-    # Get groups for each dimension
-    group_dims = map(dimfuncs) do d
-        _group_indices(dims(A, d), DD.val(d))
-    end
+    group_indices = map(dims(A)) do srcdim
+        D = basedims(srcdim)
+        pairs = Tuple(p for p in dimfuncs if basedims(first(p)) == D)
+        _build_group_dims(srcdim, pairs)
+    end |> NamedTuple{DD.name.(dims(A))} |> DimStack
+
+    # GroupByArray has dimension order as they were passed to groupby
+    group_dims = map(p -> DD.dims(group_indices, basedims(last(p))), dimfuncs)
+
     # Put the groupby query in metadata
-    meta = map(d -> DD.name(d) => val(d), dimfuncs)
+    meta = map(dimfuncs) do (d, newdim)
+        hasdim((d,), newdim) ? (DD.name(d) => val(d)) : (DD.name(d) => val(d) => DD.name(newdim))
+    end
     metadata = Dict{Symbol,Any}(:groupby => length(meta) == 1 ? only(meta) : meta)
     # Return a DimGroupByArray
-    return DimGroupByArray(A, map(format, group_dims), (), name, metadata)
+    return DimGroupByArray(A, group_dims, group_indices, (), name, metadata)
 end
 
-# An array that holds another secret array that is indexed along with it.
-# We use this to put groupings inside lookups so they are handled by `slicedims`
-struct HiddenVector{T,A<:AbstractArray{T,1},H<:AbstractArray{<:Any,1}} <: AbstractArray{T,1}
-    data::A
-    hidden::H
+# get group indices for each grouper for a given dimension and combine as needed
+function _build_group_dims(srcdim::Dimension, pairs::Tuple{Vararg{Pair}})
+    indices= map(pairs) do p
+        d, newdim = p
+        vals, indices = _compute_groups(srcdim, val(d))
+        outer = format(rebuild(basedims(newdim), vals))
+        return DimArray(indices, (outer,))
+    end
+    broadcast_dims((x...) -> intersect(x...), indices...)
 end
-
-Base.getindex(A::HiddenVector, i::Int) = getindex(A.data, i)
-Base.view(A::HiddenVector, i::Int) = 
-    HiddenVector(view(A.data, i...), view(A.hidden, i))
-for f in (:view, :getindex)
-    @eval Base.$f(A::HiddenVector, i::Union{Colon,AbstractArray}) =
-        HiddenVector(Base.$f(A.data, i), Base.$f(A.hidden, i))
-end
-Base.parent(A::HiddenVector) = A.hidden
-Base.size(A::HiddenVector) = size(A.data)
-
-hiddenparent(A::HiddenVector) = A.hidden
-hiddenparent(A::Dimension) = hiddenparent(parent(A))
-hiddenparent(A::AbstractArray) = hiddenparent(parent(A))
-hiddenparent(A::Array) = error("HiddenVector not found")
+_build_group_dims(::Dimension, ::Tuple{}) = DimArray(fill(Colon()), ()) # dimension is not grouped
 
 # Define the groups and find all the indices for values that fall in them
-function _group_indices(dim::Dimension, f::Base.Callable; labels=nothing)
+function _compute_groups(dim::Dimension, f::Base.Callable; labels=nothing)
     orig_lookup = lookup(dim)
     k1 = f(first(orig_lookup))
     # TODO: using a Dict here is a bit slow
@@ -409,12 +452,9 @@ function _group_indices(dim::Dimension, f::Base.Callable; labels=nothing)
     ps = sort!(collect(pairs(indices_dict)))
     lookupvals = _maybe_label(labels, first.(ps))
     indices = last.(ps)
-    # We combine lookup values and indices into on array
-    lookup_and_indices = HiddenVector(lookupvals, indices)
-    # And wrap and format them as a dimension
-    return format(rebuild(dim, lookup_and_indices))
+    return lookupvals, indices
 end
-function _group_indices(dim::Dimension, group_lookup::Lookup; labels=nothing)
+function _compute_groups(dim::Dimension, group_lookup::Lookup; labels=nothing)
     orig_lookup = lookup(dim)
     indices = map(_ -> Int[], 1:length(group_lookup))
     for (i, v) in enumerate(orig_lookup)
@@ -426,12 +466,9 @@ function _group_indices(dim::Dimension, group_lookup::Lookup; labels=nothing)
     else
         _maybe_label(labels, group_lookup)
     end
-    # We combine lookup values and indices into on array
-    lookup_and_indices = HiddenVector(lookupvals, indices)
-    # And wrap and format them as a dimension
-    return format(rebuild(dim, lookup_and_indices))
+    return lookupvals, indices
 end
-function _group_indices(dim::Dimension, bins::AbstractBins; labels=bins.labels)
+function _compute_groups(dim::Dimension, bins::AbstractBins; labels=bins.labels)
     l = lookup(dim)
     # Apply the function first unless its `identity`
     transformed = bins.f == identity ? parent(l) : map(bins.f, parent(l))
@@ -451,8 +488,12 @@ function _group_indices(dim::Dimension, bins::AbstractBins; labels=bins.labels)
     transformed_lookup = rebuild(dim, transformed)
 
     # Call the Lookup version to do the work using selectors
-    return _group_indices(transformed_lookup, group_lookup; labels)
+    return _compute_groups(transformed_lookup, group_lookup; labels)
 end
+_compute_groups(dim::Dimension, d::AbstractDict; labels=nothing) =
+    _compute_groups(dim, Base.Fix1(getindex, d); labels)
+_compute_groups(dim::Dimension, g::AbstractDimVector; labels=nothing) =
+    _compute_groups(dim, x -> g[At(x)]; labels)
 
 # Get a vector of intervals for the bins
 _groups_from(_, bins::Bins{<:Any,<:AbstractArray}) = bins.bins
@@ -527,8 +568,10 @@ The reducing function `f` must also accept a `dims` keyword.
 """
 function combine(f::Function, gb::DimGroupByArray{G}; dims=:) where G
     targetdims = DD.commondims(first(gb), dims)
-    all(hasdim(first(gb), targetdims)) || throw(ArgumentError("dims must be a subset of the groupby dimensions"))
-    all(hasdim(targetdims, DD.dims(gb))) || throw(ArgumentError("grouped dimensions $(DD.basedims(gb)) must be included in dims"))
+    for K in keys(gb.group_indices)
+        iszero(ndims(gb.group_indices[K])) || hasdim(targetdims, K) || 
+        throw(ArgumentError("grouped dimensions $K must be included in dims"))
+    end
     # This works for both arrays and stacks
     # Combine the remaining dimensions after reduction and the group dimensions
     destdims = (otherdims(DD.dims(first(gb)), dims)..., DD.dims(gb)...)
