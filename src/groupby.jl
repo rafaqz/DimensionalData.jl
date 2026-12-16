@@ -239,6 +239,7 @@ hours(step; start=0, labels=nothing) = CyclicBins(hour; cycle=24, step, start, l
 """
     groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::Pair...; name=:groupby)
     groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::Dimension{<:Callable}...; name=:groupby)
+    groupby(A::Union{AbstractDimArray,AbstractDimStack}, dims::DimTuple; name=:groupby)
 
 Group `A` by grouping functions or [`Bins`](@ref) over multiple dimensions.
 
@@ -251,6 +252,8 @@ Group `A` by grouping functions or [`Bins`](@ref) over multiple dimensions.
   map each lookup value to a group label. The grouped dimension can be renamed by pairing
   the grouping function/`Dict`/`AbstractDimVector` with the new name, e.g.
   `groupby(A, :dimname => groupingfunction => :newname)`.
+  If `dims` is an AbstractBasicDimArray or a tuple of Dimensions, the bounds of the dimensions
+  are used as groups.
 
 ## Keywords
 
@@ -353,10 +356,10 @@ A `Dict` or `AbstractDimVector` can be used instead of a grouping function,
 to map each lookup value directly to a group label:
 
 ```jldoctest groupby
-julia> ygroups = Dict(y => (y <= 10 ? :low : :high) for y in 1:20);
+julia> ygroups = Y(1:20) .> 10;
 
 julia> dims(groupby(A, Y => ygroups))
-(↓ Y Categorical{Symbol} [:high, :low] ForwardOrdered,)
+(↓ Y Sampled{Bool} [false, true] ForwardOrdered Irregular Points)
 ```
 
 The grouped dimension can be renamed by pairing the grouping function with
