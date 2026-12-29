@@ -281,6 +281,7 @@ Base.firstindex(d::Dimension{<:AbstractArray}) = firstindex(lookup(d))
 Base.lastindex(d::Dimension{<:AbstractArray}) = lastindex(lookup(d))
 Base.step(d::Dimension) = step(lookup(d))
 Base.Array(d::Dimension{<:AbstractArray}) = collect(lookup(d))
+Base.collect(d::Dimension{<:AbstractArray}) = collect(lookup(d))
 function Base.:(==)(d1::Dimension, d2::Dimension)
     basetypeof(d1) == basetypeof(d2) && val(d1) == val(d2)
 end

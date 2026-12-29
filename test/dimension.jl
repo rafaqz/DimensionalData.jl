@@ -41,6 +41,25 @@ using DimensionalData.Lookups, DimensionalData.Dimensions
     @test TestDim(Sampled(5.0:7.0, ForwardOrdered(), Regular(1.0), Points(), NoMetadata()))[At(6.0)] == 6.0
 end
 
+@testset "collect dimensions" begin
+    for (d, expected) in ((X(1:10), collect(1:10)),
+                          (TestDim(3:-1:1), [3, 2, 1]),
+                          (Y(Categorical([:a, :b])), [:a, :b]),
+                          (X(Sampled(1:2:5)), [1, 3, 5]),
+                          (X(Int[]), Int[]),
+                          (dims(DimArray([1, 2, 3], X([3, 1, 2])), X), [3, 1, 2]))
+        result = collect(d)
+        @test result isa Vector{eltype(expected)}
+        @test result == expected
+    end
+
+    d = X(1:3)
+    result = identity.(d)
+    @test result isa AbstractDimArray
+    @test lookup(result, X) == 1:3
+    @test result == [1, 2, 3]
+end
+
 @testset "name" begin
     @test name(X()) == :X
     @test name(Dim{:x}) == :x
